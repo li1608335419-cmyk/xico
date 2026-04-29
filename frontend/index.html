@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>xico</title>
+    <link rel="stylesheet" href="./styles.css?v=20260429-8">
+  </head>
+  <body>
+    <div class="auth-screen" id="auth-screen">
+      <form class="auth-card" id="auth-form">
+        <img src="./xico-logo.svg?v=20260429-2" alt="">
+        <h2 id="auth-title">登录 xico</h2>
+        <p>登录后会保存真实会话和用户记忆。</p>
+        <input id="auth-name" type="text" placeholder="昵称（注册时填写）" autocomplete="name" hidden>
+        <input id="auth-email" type="email" placeholder="邮箱" autocomplete="email" required>
+        <input id="auth-password" type="password" placeholder="密码" autocomplete="current-password" required>
+        <button type="submit" id="auth-submit">登录</button>
+        <button class="auth-switch" type="button" id="auth-switch">没有账号？注册</button>
+        <p class="auth-error" id="auth-error"></p>
+      </form>
+    </div>
+
+    <div class="shell">
+      <aside class="sidebar" aria-label="Conversations">
+        <div class="brand">
+          <img class="mark" src="./xico-logo.svg?v=20260429-8" alt="" aria-hidden="true">
+          <h1>xico</h1>
+          <button class="sidebar-toggle" type="button" aria-label="Toggle sidebar">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 5h14v14H5V5zm9 2H7v10h7V7zm2 0v10h1V7h-1z"></path>
+            </svg>
+          </button>
+        </div>
+
+        <button class="new-chat" type="button">
+          <span>+</span>
+          开启新对话
+        </button>
+
+        <nav class="history" id="history" aria-label="Recent conversations">
+          <p>会话</p>
+        </nav>
+
+        <div class="account">
+          <div class="account-avatar" id="account-avatar">x</div>
+          <span id="account-email">未登录</span>
+          <button type="button" id="logout" aria-label="Logout">退出</button>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div>
+            <h2 id="session-title">新对话</h2>
+            <p>
+              <span class="diamond" aria-hidden="true"></span>
+              专家模式
+            </p>
+          </div>
+          <button class="share" type="button" aria-label="Share">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 16.1c-.8 0-1.5.3-2 .8L8.9 12.8c.1-.2.1-.5.1-.8s0-.6-.1-.8L16 7.1c.5.5 1.2.8 2 .8 1.7 0 3-1.3 3-3s-1.3-3-3-3-3 1.3-3 3c0 .3 0 .6.1.8L8 9.9c-.5-.5-1.2-.8-2-.8-1.7 0-3 1.3-3 3s1.3 3 3 3c.8 0 1.5-.3 2-.8l7.1 4.2c-.1.2-.1.5-.1.7 0 1.6 1.3 2.9 3 2.9s3-1.3 3-3-1.3-3-3-3z"></path>
+            </svg>
+          </button>
+        </header>
+
+        <section class="conversation" id="conversation" aria-live="polite">
+          <article class="source-line">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M11 4a7 7 0 015.6 11.2l3.1 3.1-1.4 1.4-3.1-3.1A7 7 0 1111 4zm0 2a5 5 0 100 10 5 5 0 000-10z"></path>
+            </svg>
+            已连接 LangChain 工具
+          </article>
+
+          <article class="message assistant welcome-message">
+            <div class="avatar logo-avatar" aria-hidden="true">
+              <img src="./xico-logo.svg?v=20260429-8" alt="">
+            </div>
+            <div class="bubble">
+              <p>你好，我是 xico。你可以直接发消息，也可以打开深度思考查看推理过程，并在 Flash 和 Pro 模型之间切换。</p>
+            </div>
+          </article>
+        </section>
+
+        <div class="composer-wrap">
+          <section class="quick-actions" aria-label="Example prompts">
+            <button type="button" data-prompt="现在北京时间几点？顺便帮我算一下 sqrt(144) + 18 * 3。">时间 + 计算</button>
+            <button type="button" data-prompt="请查询 UTC 当前时间，并计算 sin(pi / 2) + 99。">UTC 示例</button>
+            <button type="button" data-prompt="介绍一下 DeepSeek V4 Pro 和 Flash 的区别。">模型介绍</button>
+          </section>
+
+          <form class="composer" id="chat-form">
+            <textarea id="question" rows="1" placeholder="给 xico 发送消息" autocomplete="off"></textarea>
+            <div class="composer-bottom">
+              <div class="left-controls">
+                <label class="mode-toggle">
+                  <input id="thinking-toggle" type="checkbox">
+                  <span>深度思考</span>
+                </label>
+                <label class="mode-toggle search-toggle">
+                  <input id="search-toggle" type="checkbox">
+                  <span>智能搜索</span>
+                </label>
+                <div class="model-switch" role="radiogroup" aria-label="Model">
+                  <label>
+                    <input type="radio" name="model" value="deepseek-v4-flash" checked>
+                    <span>Flash</span>
+                  </label>
+                  <label>
+                    <input type="radio" name="model" value="deepseek-v4-pro">
+                    <span>Pro</span>
+                  </label>
+                </div>
+                <div class="status" id="status">
+                  <span class="pulse"></span>
+                  Ready
+                </div>
+              </div>
+              <button class="send" id="send" type="submit" aria-label="Send">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 5l7 7-1.4 1.4-4.6-4.6V20h-2V8.8l-4.6 4.6L5 12l7-7z"></path>
+                </svg>
+              </button>
+            </div>
+          </form>
+          <p class="notice">内容由 AI 生成，请仔细甄别</p>
+        </div>
+      </main>
+    </div>
+
+    <script src="./app.js?v=20260429-8"></script>
+  </body>
+</html>

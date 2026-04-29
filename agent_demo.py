@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import httpx
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.tools import tool
+from langchain_core.messages import AIMessageChunk
 from langchain_openai import ChatOpenAI
+from openai import OpenAI
 
 
 DEFAULT_SYSTEM_PROMPT = """你是一个简洁、可靠的中文智能体。
 你可以使用工具完成计算和获取当前时间。
 当需要精确计算时必须调用 calculator 工具，不要心算。
+当用户询问最新信息、新闻、官网、价格、政策、版本、文档、网页内容，或明确要求查询网站时，优先调用 web_search 工具。
+使用 web_search 的结果回答时，请给出关键来源链接。
 回答时说明关键步骤，但不要输出工具调用的内部 JSON。"""
 
 
@@ -49,7 +55,143 @@ def current_time(timezone: str = "Asia/Shanghai") -> str:
     return now.strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
-def build_agent():
+@tool
+def web_search(query: str, max_results: int = 5) -> str:
+    """使用 Tavily 搜索互联网，适合查询最新信息、官网资料、新闻、价格、文档和公开网页内容。"""
+    load_dotenv()
+    api_key = os.getenv("TAVILY_API_KEY")
+    if not api_key:
+        return "搜索失败: 缺少 TAVILY_API_KEY，请在 .env 中配置。"
+
+    safe_max_results = max(1, min(int(max_results or 5), 8))
+    try:
+        response = httpx.post(
+            "https://api.tavily.com/search",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "query": query,
+                "search_depth": "basic",
+                "max_results": safe_max_results,
+                "include_answer": "basic",
+                "include_raw_content": False,
+                "include_images": False,
+            },
+            timeout=12,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except Exception as exc:
+        return f"搜索失败: {exc}"
+
+    lines = [f"查询: {payload.get('query', query)}"]
+    if payload.get("answer"):
+        lines.append(f"摘要: {payload['answer']}")
+
+    results = payload.get("results") or []
+    for index, result in enumerate(results, start=1):
+        title = result.get("title") or "Untitled"
+        url = result.get("url") or ""
+        content = (result.get("content") or "").strip()
+        lines.append(f"{index}. {title}\nURL: {url}\n内容: {content}")
+
+    if not results:
+        lines.append("未找到相关搜索结果。")
+
+    return "\n\n".join(lines)
+
+
+DEEPSEEK_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "calculator",
+            "description": calculator.description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": {
+                        "type": "string",
+                        "description": "要计算的数学表达式，例如 sqrt(16) 或 sin(pi/2)。",
+                    }
+                },
+                "required": ["expression"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "current_time",
+            "description": current_time.description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "timezone": {
+                        "type": "string",
+                        "description": "IANA 时区名称，例如 Asia/Shanghai, UTC, America/New_York。",
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": web_search.description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "要搜索的自然语言查询。",
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": "返回结果数量，建议 3 到 5。",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+]
+
+TOOL_MAP = {
+    "calculator": calculator,
+    "current_time": current_time,
+    "web_search": web_search,
+}
+
+ALLOWED_MODELS = {
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+}
+
+
+def deepseek_thinking_enabled() -> bool:
+    value = os.getenv("DEEPSEEK_THINKING", "enabled").strip().lower()
+    return value in {"1", "true", "yes", "on", "enabled"}
+
+
+def resolve_model(model_name: str | None = None) -> str:
+    model = (model_name or os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")).strip()
+    if model not in ALLOWED_MODELS:
+        allowed = ", ".join(sorted(ALLOWED_MODELS))
+        raise ValueError(f"不支持的模型: {model}。可选模型: {allowed}")
+    return model
+
+
+def build_system_prompt(extra_context: str | None = None) -> str:
+    if not extra_context:
+        return DEFAULT_SYSTEM_PROMPT
+    return f"{DEFAULT_SYSTEM_PROMPT}\n\n以下是当前用户的长期记忆和会话上下文，请在相关时自然使用：\n{extra_context}"
+
+
+def build_agent(model_name: str | None = None, extra_context: str | None = None):
     """Build a LangChain agent that talks to DeepSeek through ChatOpenAI."""
     load_dotenv()
 
@@ -62,7 +204,7 @@ def build_agent():
     model = ChatOpenAI(
         api_key=api_key,
         base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-        model=os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash"),
+        model=resolve_model(model_name),
         temperature=0.2,
         # DeepSeek V4 defaults to thinking mode. Generic LangChain tool agents
         # do not preserve DeepSeek's reasoning_content field between tool calls,
@@ -72,16 +214,229 @@ def build_agent():
 
     return create_agent(
         model=model,
-        tools=[calculator, current_time],
-        system_prompt=DEFAULT_SYSTEM_PROMPT,
+        tools=[calculator, current_time, web_search],
+        system_prompt=build_system_prompt(extra_context),
     )
 
 
-def ask_agent(question: str) -> str:
-    agent = build_agent()
+def build_deepseek_client(model_name: str | None = None) -> tuple[OpenAI, str]:
+    load_dotenv()
+
+    api_key = os.getenv("DEEPSEEK_API_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "缺少 DEEPSEEK_API_KEY。请复制 .env.example 为 .env，并填入你的 DeepSeek API Key。"
+        )
+
+    client = OpenAI(
+        api_key=api_key,
+        base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+    )
+    return client, resolve_model(model_name)
+
+
+def call_tool(name: str, arguments: str) -> str:
+    tool_to_call = TOOL_MAP.get(name)
+    if tool_to_call is None:
+        return f"未知工具: {name}"
+
+    try:
+        payload = json.loads(arguments or "{}")
+    except json.JSONDecodeError as exc:
+        return f"工具参数 JSON 解析失败: {exc}"
+
+    try:
+        return str(tool_to_call.invoke(payload))
+    except Exception as exc:
+        return f"工具执行失败: {exc}"
+
+
+def ask_deepseek_thinking_agent(
+    question: str,
+    model_name: str | None = None,
+    extra_context: str | None = None,
+) -> str:
+    answer = []
+    for event in ask_deepseek_thinking_events(
+        question,
+        model_name=model_name,
+        extra_context=extra_context,
+    ):
+        if event["type"] == "token":
+            answer.append(event["content"])
+    return "".join(answer)
+
+
+def ask_deepseek_thinking_events(
+    question: str,
+    model_name: str | None = None,
+    extra_context: str | None = None,
+):
+    client, model = build_deepseek_client(model_name)
+    messages: list[dict[str, object]] = [
+        {"role": "system", "content": build_system_prompt(extra_context)},
+        {"role": "user", "content": question},
+    ]
+
+    for _ in range(8):
+        stream = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            tools=DEEPSEEK_TOOLS,
+            reasoning_effort="high",
+            extra_body={"thinking": {"type": "enabled"}},
+            stream=True,
+        )
+
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_calls_by_index: dict[int, dict[str, object]] = {}
+        finish_reason = None
+
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+
+            choice = chunk.choices[0]
+            delta = choice.delta
+            finish_reason = choice.finish_reason or finish_reason
+
+            reasoning_delta = getattr(delta, "reasoning_content", None)
+            if reasoning_delta:
+                reasoning_parts.append(reasoning_delta)
+                yield {"type": "reasoning", "content": reasoning_delta}
+
+            if delta.content:
+                content_parts.append(delta.content)
+                yield {"type": "token", "content": delta.content}
+
+            if delta.tool_calls:
+                for tool_call_delta in delta.tool_calls:
+                    index = tool_call_delta.index
+                    tool_call = tool_calls_by_index.setdefault(
+                        index,
+                        {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        },
+                    )
+                    if tool_call_delta.id:
+                        tool_call["id"] = tool_call_delta.id
+                    if tool_call_delta.type:
+                        tool_call["type"] = tool_call_delta.type
+
+                    function = tool_call["function"]
+                    if tool_call_delta.function:
+                        if tool_call_delta.function.name:
+                            function["name"] = tool_call_delta.function.name
+                        if tool_call_delta.function.arguments:
+                            function["arguments"] += tool_call_delta.function.arguments
+
+        tool_calls = [tool_calls_by_index[index] for index in sorted(tool_calls_by_index)]
+        assistant_message: dict[str, object] = {
+            "role": "assistant",
+            "content": "".join(content_parts),
+        }
+        reasoning_content = "".join(reasoning_parts)
+        if reasoning_content:
+            assistant_message["reasoning_content"] = reasoning_content
+        if tool_calls:
+            assistant_message["tool_calls"] = tool_calls
+
+        messages.append(assistant_message)
+
+        if finish_reason != "tool_calls" or not tool_calls:
+            return
+
+        for tool_call in tool_calls:
+            function = tool_call["function"]
+            tool_name = str(function["name"])
+            tool_arguments = str(function["arguments"])
+            tool_result = call_tool(tool_name, tool_arguments)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": tool_result,
+                }
+            )
+            yield {
+                "type": "tool",
+                "content": f"{tool_name} -> {tool_result}",
+            }
+
+    yield {"type": "token", "content": "工具调用轮次过多，已停止。"}
+
+
+def ask_agent(
+    question: str,
+    thinking: bool | None = None,
+    model_name: str | None = None,
+    extra_context: str | None = None,
+) -> str:
+    load_dotenv()
+    if deepseek_thinking_enabled() if thinking is None else thinking:
+        return ask_deepseek_thinking_agent(
+            question,
+            model_name=model_name,
+            extra_context=extra_context,
+        )
+
+    agent = build_agent(model_name, extra_context=extra_context)
     result = agent.invoke({"messages": [{"role": "user", "content": question}]})
     final_message = result["messages"][-1]
     return final_message.content
+
+
+def ask_agent_stream(
+    question: str,
+    thinking: bool | None = None,
+    model_name: str | None = None,
+    extra_context: str | None = None,
+):
+    """Yield the agent's final answer as text chunks."""
+    for event in ask_agent_event_stream(
+        question,
+        thinking=thinking,
+        model_name=model_name,
+        extra_context=extra_context,
+    ):
+        if event["type"] == "token":
+            yield event["content"]
+
+
+def ask_agent_event_stream(
+    question: str,
+    thinking: bool | None = None,
+    model_name: str | None = None,
+    extra_context: str | None = None,
+):
+    """Yield reasoning and final-answer events for the web UI."""
+    load_dotenv()
+    if deepseek_thinking_enabled() if thinking is None else thinking:
+        yield from ask_deepseek_thinking_events(
+            question,
+            model_name=model_name,
+            extra_context=extra_context,
+        )
+        return
+
+    agent = build_agent(model_name, extra_context=extra_context)
+    stream = agent.stream(
+        {"messages": [{"role": "user", "content": question}]},
+        stream_mode="messages",
+    )
+
+    for message, metadata in stream:
+        if metadata.get("langgraph_node") != "model":
+            continue
+        if not isinstance(message, AIMessageChunk):
+            continue
+        if message.tool_call_chunks:
+            continue
+        if isinstance(message.content, str) and message.content:
+            yield {"type": "token", "content": message.content}
 
 
 def parse_args() -> argparse.Namespace:
