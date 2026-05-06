@@ -43,9 +43,20 @@ async function api(path, options = {}) {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(payload.detail || payload.error || "请求失败");
+    throw new Error(errorMessage(payload));
   }
   return payload;
+}
+
+function errorMessage(payload) {
+  if (typeof payload.detail === "string") return payload.detail;
+  if (Array.isArray(payload.detail)) {
+    return payload.detail.map((item) => item.msg || JSON.stringify(item)).join("；");
+  }
+  if (payload.detail) return JSON.stringify(payload.detail);
+  if (typeof payload.error === "string") return payload.error;
+  if (payload.error) return JSON.stringify(payload.error);
+  return "请求失败";
 }
 
 function showAuth(show) {

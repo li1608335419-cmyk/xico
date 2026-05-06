@@ -40,7 +40,7 @@ DeepSeek 要求：同一个工具调用流程中的后续请求，必须把上�
 
 ## 修复方式
 
-对这个 demo 来说，最稳妥的做法是关闭 DeepSeek thinking mode，让它以普通 OpenAI 兼容工具调用模式运行。
+最初的修复方式是关闭 DeepSeek thinking mode，让它以普通 OpenAI 兼容工具调用模式运行。
 
 在 `ChatOpenAI` 初始化时加入：
 
@@ -59,6 +59,19 @@ model = ChatOpenAI(
     extra_body={"thinking": {"type": "disabled"}},
 )
 ```
+
+当前 xico 已经保留了两条调用路径：
+
+- 普通 LangChain `create_agent` 路径：显式关闭 DeepSeek thinking，避免通用 LangChain 工具调用流程丢失 `reasoning_content`。
+- DeepSeek thinking 路径：使用原生 OpenAI-compatible 循环，手动保存并回传 `reasoning_content`，同时把 reasoning、tool 和 token 事件通过 SSE 发给前端。
+
+因此现在可以通过 `.env` 控制默认模式：
+
+```bash
+DEEPSEEK_THINKING=enabled
+```
+
+启用时走原生 DeepSeek thinking loop；设置为 `disabled` 时走 LangChain 通用 agent 路径。
 
 ## 验证结果
 
@@ -84,5 +97,4 @@ model = ChatOpenAI(
 extra_body={"thinking": {"type": "disabled"}}
 ```
 
-如果确实需要 thinking mode + tool calls，则需要自己管理 OpenAI messages，并在工具调用过程中完整保留和回传 DeepSeek 返回的 `reasoning_content` 字段；这不适合直接套用当前这个最小 LangChain `create_agent` demo。
-
+如果确实需要 thinking mode + tool calls，则需要自己管理 OpenAI messages，并在工具调用过程中完整保留和回传 DeepSeek 返回的 `reasoning_content` 字段。当前 xico 的 thinking 模式就是按这个方式实现的。

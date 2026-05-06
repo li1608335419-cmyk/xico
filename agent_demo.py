@@ -1,4 +1,4 @@
-"""A small LangChain agent demo powered by DeepSeek's OpenAI-compatible API."""
+"""基于 DeepSeek OpenAI 兼容接口的 LangChain 智能体示例。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from langchain.agents import create_agent
 from langchain.tools import tool
 from langchain_core.messages import AIMessageChunk
 from langchain_openai import ChatOpenAI
+from langsmith import traceable
+from langsmith.wrappers import wrap_openai
 from openai import OpenAI
 
 
@@ -173,11 +175,15 @@ ALLOWED_MODELS = {
 
 
 def deepseek_thinking_enabled() -> bool:
+    """读取环境变量，判断默认是否启用 DeepSeek 思考模式。"""
+
     value = os.getenv("DEEPSEEK_THINKING", "enabled").strip().lower()
     return value in {"1", "true", "yes", "on", "enabled"}
 
 
 def resolve_model(model_name: str | None = None) -> str:
+    """解析并校验本次请求使用的模型名称。"""
+
     model = (model_name or os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")).strip()
     if model not in ALLOWED_MODELS:
         allowed = ", ".join(sorted(ALLOWED_MODELS))
@@ -186,13 +192,15 @@ def resolve_model(model_name: str | None = None) -> str:
 
 
 def build_system_prompt(extra_context: str | None = None) -> str:
+    """把基础系统提示词和用户上下文合并成最终系统提示词。"""
+
     if not extra_context:
         return DEFAULT_SYSTEM_PROMPT
     return f"{DEFAULT_SYSTEM_PROMPT}\n\n以下是当前用户的长期记忆和会话上下文，请在相关时自然使用：\n{extra_context}"
 
 
 def build_agent(model_name: str | None = None, extra_context: str | None = None):
-    """Build a LangChain agent that talks to DeepSeek through ChatOpenAI."""
+    """构建通过 ChatOpenAI 调用 DeepSeek 的 LangChain Agent。"""
     load_dotenv()
 
     api_key = os.getenv("DEEPSEEK_API_KEY")
@@ -206,9 +214,9 @@ def build_agent(model_name: str | None = None, extra_context: str | None = None)
         base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         model=resolve_model(model_name),
         temperature=0.2,
-        # DeepSeek V4 defaults to thinking mode. Generic LangChain tool agents
-        # do not preserve DeepSeek's reasoning_content field between tool calls,
-        # so keep this demo in non-thinking mode for OpenAI-compatible agents.
+        # DeepSeek V4 默认可能开启 thinking mode。
+        # 通用 LangChain 工具 Agent 不会在工具调用之间保留 reasoning_content，
+        # 所以普通 LangChain 路径里显式关闭思考，思考模式走下方原生循环。
         extra_body={"thinking": {"type": "disabled"}},
     )
 
@@ -228,27 +236,56 @@ def build_deepseek_client(model_name: str | None = None) -> tuple[OpenAI, str]:
             "缺少 DEEPSEEK_API_KEY。请复制 .env.example 为 .env，并填入你的 DeepSeek API Key。"
         )
 
-    client = OpenAI(
+    client = wrap_openai(OpenAI(
         api_key=api_key,
         base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-    )
+    ))
     return client, resolve_model(model_name)
 
 
-def call_tool(name: str, arguments: str) -> str:
+@traceable(name="deepseek_tool_call", run_type="tool")
+def record_tool_trace(name: str, arguments: str, result: str, status: str) -> str:
+    """把 DeepSeek 原生工具调用结果交给 LangSmith 记录。"""
+
+    return result
+
+
+def call_tool_with_observation(name: str, arguments: str) -> dict[str, object]:
+    """执行工具并返回流式前端需要的结构化结果。"""
+
     tool_to_call = TOOL_MAP.get(name)
     if tool_to_call is None:
-        return f"未知工具: {name}"
+        return {
+            "result": f"未知工具: {name}",
+            "status": "error",
+        }
 
     try:
         payload = json.loads(arguments or "{}")
     except json.JSONDecodeError as exc:
-        return f"工具参数 JSON 解析失败: {exc}"
+        return {
+            "result": f"工具参数 JSON 解析失败: {exc}",
+            "status": "error",
+        }
 
     try:
-        return str(tool_to_call.invoke(payload))
+        result = str(tool_to_call.invoke(payload))
+        status = "error" if result.startswith(("搜索失败:", "计算失败:", "无法识别时区")) else "ok"
+        return {
+            "result": result,
+            "status": status,
+        }
     except Exception as exc:
-        return f"工具执行失败: {exc}"
+        return {
+            "result": f"工具执行失败: {exc}",
+            "status": "error",
+        }
+
+
+def call_tool(name: str, arguments: str) -> str:
+    """执行工具并只返回文本结果，兼容旧的调用路径。"""
+
+    return str(call_tool_with_observation(name, arguments)["result"])
 
 
 def ask_deepseek_thinking_agent(
@@ -267,6 +304,7 @@ def ask_deepseek_thinking_agent(
     return "".join(answer)
 
 
+@traceable(name="deepseek_thinking_agent", run_type="chain")
 def ask_deepseek_thinking_events(
     question: str,
     model_name: str | None = None,
@@ -353,7 +391,9 @@ def ask_deepseek_thinking_events(
             function = tool_call["function"]
             tool_name = str(function["name"])
             tool_arguments = str(function["arguments"])
-            tool_result = call_tool(tool_name, tool_arguments)
+            tool_observation = call_tool_with_observation(tool_name, tool_arguments)
+            tool_result = str(tool_observation["result"])
+            record_tool_trace(tool_name, tool_arguments, tool_result, str(tool_observation["status"]))
             messages.append(
                 {
                     "role": "tool",
@@ -364,6 +404,10 @@ def ask_deepseek_thinking_events(
             yield {
                 "type": "tool",
                 "content": f"{tool_name} -> {tool_result}",
+                "tool_name": tool_name,
+                "tool_arguments": tool_arguments,
+                "tool_result": tool_result,
+                "status": tool_observation["status"],
             }
 
     yield {"type": "token", "content": "工具调用轮次过多，已停止。"}
@@ -395,7 +439,7 @@ def ask_agent_stream(
     model_name: str | None = None,
     extra_context: str | None = None,
 ):
-    """Yield the agent's final answer as text chunks."""
+    """按文本片段流式返回 Agent 的最终回答。"""
     for event in ask_agent_event_stream(
         question,
         thinking=thinking,
@@ -412,7 +456,7 @@ def ask_agent_event_stream(
     model_name: str | None = None,
     extra_context: str | None = None,
 ):
-    """Yield reasoning and final-answer events for the web UI."""
+    """为前端页面流式返回思考过程、工具调用和最终回答事件。"""
     load_dotenv()
     if deepseek_thinking_enabled() if thinking is None else thinking:
         yield from ask_deepseek_thinking_events(
